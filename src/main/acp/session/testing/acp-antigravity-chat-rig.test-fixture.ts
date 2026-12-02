@@ -202,38 +202,45 @@ export async function antigravityChat(options: {
     await opened.dispose()
     agents.forEach((agent) => agent.close())
   }
-  const sessions = opened.host.collaboratorsForTests().sessions
-  await vi.waitFor(
-    () => expect(sessions.get(sessionId)?.child?.phase).toBe('ready'),
-    ANTIGRAVITY_RIG_WAIT
-  )
-  for (const turn of options.earlierTurns ?? []) {
-    const sent = opened.send(turn.send)
-    expect(await sent.result).toMatchObject({ ok: true })
+  // The caller registers `dispose` only once this resolves, so a failed setup closes its own rig.
+  try {
+    const sessions = opened.host.collaboratorsForTests().sessions
     await vi.waitFor(
-      async () => expect((await opened.submission(sent.id))?.dispatchState).toBe('accepted'),
+      () => expect(sessions.get(sessionId)?.child?.phase).toBe('ready'),
       ANTIGRAVITY_RIG_WAIT
     )
-    // The turn's answer is in the chat's history before anything ends its agent.
-    await vi.waitFor(async () => {
-      const page = await opened.host.history({ sessionId, direction: 'tail' })
-      expect(page.ok && JSON.stringify(page.page.items)).toContain(turn.answer)
-    }, ANTIGRAVITY_RIG_WAIT)
+    for (const turn of options.earlierTurns ?? []) {
+      const sent = opened.send(turn.send)
+      expect(await sent.result).toMatchObject({ ok: true })
+      await vi.waitFor(
+        async () => expect((await opened.submission(sent.id))?.dispatchState).toBe('accepted'),
+        ANTIGRAVITY_RIG_WAIT
+      )
+      // The turn's answer is in the chat's history before anything ends its agent.
+      await vi.waitFor(async () => {
+        const page = await opened.host.history({ sessionId, direction: 'tail' })
+        expect(page.ok && JSON.stringify(page.page.items)).toContain(turn.answer)
+      }, ANTIGRAVITY_RIG_WAIT)
+    }
+    // The attach's child exits on its own while idle, so the next send starts a fresh flight.
+    children[0]!.exit({ code: 0, signal: null, processless: false })
+    await vi.waitFor(
+      () => expect(sessions.get(sessionId)?.child ?? null).toBeNull(),
+      ANTIGRAVITY_RIG_WAIT
+    )
+    // A new Orca process: this chat's agent never came up in it.
+    await opened.quitRestartHostProcess()
+    logs.splice(0)
+    const actions = () =>
+      logs
+        .filter(({ fields }) => fields.scope === 'acp-reopen-recovery')
+        .map(({ fields }) => fields.action)
+    return { sessionId, rig: opened, router, agents, children, logs, failures, actions, dispose }
+  } catch (failed) {
+    // The setup's own failure is the one to report; a teardown failure behind it is not.
+    await dispose().catch(() => {})
+    throw failed
   }
-  // The attach's child exits on its own while idle, so the next send starts a fresh flight.
-  children[0]!.exit({ code: 0, signal: null, processless: false })
-  await vi.waitFor(
-    () => expect(sessions.get(sessionId)?.child ?? null).toBeNull(),
-    ANTIGRAVITY_RIG_WAIT
-  )
-  // A new Orca process: this chat's agent never came up in it.
-  await opened.quitRestartHostProcess()
-  logs.splice(0)
-  const actions = () =>
-    logs
-      .filter(({ fields }) => fields.scope === 'acp-reopen-recovery')
-      .map(({ fields }) => fields.action)
-  return { sessionId, rig: opened, router, agents, children, logs, failures, actions, dispose }
 }
 
 /** The readiness waits the host's delivery entered, by the awaited child's generation. */
