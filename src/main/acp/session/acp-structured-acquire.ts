@@ -26,6 +26,7 @@ import { AcpStructuredOptions } from '../options/acp-structured-options'
 import { disposeAcpPermissionMode } from '../options/acp-deferred-permission-mode'
 import { AcpStructuredPrompts } from '../requests/acp-structured-prompts'
 import { acpToolFreeRun, stopAtToolWork } from './acp-tool-free-run'
+import type { AcpReopenFailures } from './start/acp-reopen-recovery'
 import {
   reportAcpReadySessionUpdate,
   routeAcpSessionEvent
@@ -51,6 +52,7 @@ export async function acquireAcpStructuredSession(input: {
   /** Protocol loss may precede process exit; null means startup has not produced a session. */
   onConnectionLost: (session: childState.AcpStructuredChild | null, error: Error) => void
   poisoned?: { has: (id: string) => boolean; clear: (id: string) => void }
+  reopenFailures?: AcpReopenFailures
   onSettled: AcpStructuredTurnsDeps['settle']
   forceClose: (sessionId: string, reason: string) => void
   /** Like `forceClose`, and its running turn ends interrupted at once. */
@@ -234,6 +236,7 @@ export async function acquireAcpStructuredSession(input: {
         onSettled: input.onSettled,
         onSessionLost: (error) => input.onConnectionLost(child, error),
         poisoned: input.poisoned,
+        reopenFailures: input.reopenFailures,
         onCancelTimeout: (reason) => input.recycleAfterCancelTimeout(sessionId, reason)
       })
         .catch((error: unknown) => {
