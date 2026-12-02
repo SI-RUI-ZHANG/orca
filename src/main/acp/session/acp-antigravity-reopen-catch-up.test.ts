@@ -1,5 +1,9 @@
 import type * as TimersPromises from 'node:timers/promises'
-import { claimOperationStart } from '../../native-chat/agent-session-wire/startup/structured-agent-session-agent-start'
+import {
+  claimOperationStart,
+  type StructuredAgentSessionStartClaim
+} from '../../native-chat/agent-session-wire/startup/structured-agent-session-agent-start'
+import type * as AgentStart from '../../native-chat/agent-session-wire/startup/structured-agent-session-agent-start'
 import { homedir } from 'node:os'
 import { antigravityHostAccountHome } from '../../antigravity/antigravity-host-acp'
 import { QUEUED_RIG_CALLER } from '../../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig.test-fixture'
@@ -33,10 +37,32 @@ vi.mock('node:timers/promises', async (importOriginal) => {
   }
 })
 
+/** The start claims the host's sends made, each as its join decision returned it. */
+const sendClaims = vi.hoisted((): StructuredAgentSessionStartClaim[] => [])
+vi.mock(
+  '../../native-chat/agent-session-wire/startup/structured-agent-session-agent-start',
+  async (importOriginal) => {
+    const actual: typeof AgentStart = await importOriginal()
+    return {
+      ...actual,
+      claimStructuredAgentSessionAgent: async (
+        ...args: Parameters<typeof actual.claimStructuredAgentSessionAgent>
+      ) => {
+        const claim = await actual.claimStructuredAgentSessionAgent(...args)
+        if (args[2] !== undefined) {
+          sendClaims.push(claim)
+        }
+        return claim
+      }
+    }
+  }
+)
+
 let cleanup = async () => {}
 /** Deferred agent answers and writes a test held; cleanup releases them even after a failed check. */
 let releases: (() => void)[] = []
 afterEach(async () => {
+  sendClaims.splice(0)
   releases.splice(0).forEach((release) => release())
   await cleanup()
   cleanup = async () => {}
@@ -188,19 +214,13 @@ describe('an operation flight a send joins', { timeout: 30_000 }, () => {
     const { startFlights } = chat.rig.host.collaboratorsForTests().runtimeState
     const operation = startFlights.get(chat.sessionId)
     expect(operation).toBeDefined()
-    // Every flight the host's start claims look up from here on.
-    const lookedUp: unknown[] = []
-    const get = startFlights.get.bind(startFlights)
-    startFlights.get = (sessionId) => {
-      const flight = get(sessionId)
-      lookedUp.push(flight)
-      return flight
-    }
     const joined = chat.rig.send('First')
     expect(await joined.result).toMatchObject({ ok: true })
-    // The send's start claim found the operation's own flight, and no other flight began.
-    await vi.waitFor(() => expect(lookedUp).toContain(operation), WAIT)
-    expect(get(chat.sessionId)).toBe(operation)
+    // The send's start claim decided while the operation's reopen is still held, and it joined
+    // the operation's own flight; no other flight began.
+    await vi.waitFor(() => expect(sendClaims).toHaveLength(1), WAIT)
+    expect(sendClaims[0]?.outcome).toBe(operation?.outcome)
+    expect(startFlights.get(chat.sessionId)).toBe(operation)
     expect(chat.agents).toHaveLength(2)
     expect((await chat.rig.submission(joined.id))?.dispatchState).toBe('pending')
     held[0]?.()
