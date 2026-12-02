@@ -8,7 +8,8 @@ import type { AcpStructuredSessionAdapterDeps } from '../acp-structured-session-
 import type { AcpStructuredChild } from '../children/acp-structured-child'
 
 /** Only a load that reopened the chat's own conversation catches up, and only from what that
- *  conversation replayed; a replacement session has no history of the chat's to add. */
+ *  conversation replayed; a replacement session has no history of the chat's to add. A resume
+ *  replays nothing, so what arrives while it opens is live, never history. */
 export async function catchUpAcpReopenedHistory(
   input: {
     acquire: StructuredAgentSessionAcquireInput
@@ -32,7 +33,7 @@ export async function catchUpAcpReopenedHistory(
     !replayed ||
     !identity ||
     opened.takeover ||
-    started.kind === 'new' ||
+    started.kind !== 'load' ||
     started.sessionId !== resume?.sessionId ||
     !sink
   ) {
