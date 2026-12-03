@@ -301,6 +301,26 @@ describe('the Antigravity reopen breaker', () => {
     expect(exited.entry).toBeUndefined()
   })
 
+  it('keeps a session its agent reports as still active, with no replacement', async () => {
+    const refused = 'Session is already active'
+    const spec: AcpLaunchSpec = {
+      ...ANTIGRAVITY_LAUNCH_SPEC,
+      reopenRecovery: undefined,
+      dialect: {
+        ...ANTIGRAVITY_LAUNCH_SPEC.dialect,
+        reopenRefusedKeepSession: (error) => error.message === refused
+      }
+    }
+    const run = await openWithBreaker({
+      spec,
+      resume: (frame, agent) => agent.fail(frame, -32603, refused)
+    })
+    expect(run.error).toBeInstanceOf(AgentSessionStartFailure)
+    expect(run.error).toMatchObject({ retry: 'never', cause: expect.any(AcpAgentError) })
+    expect(run.methods).not.toContain('session/new')
+    expect(run.entry).toBeUndefined()
+  })
+
   it('never acts for a kept agent, even after a recorded failure', async () => {
     const run = await openWithBreaker({ prior: 'exited', kept: true })
     expect(run.methods).toEqual(['initialize', 'session/resume'])
