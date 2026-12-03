@@ -7,7 +7,8 @@ import {
 import {
   AcpAgentError,
   AcpAuthRequiredError,
-  AcpConnectionClosedError
+  AcpConnectionClosedError,
+  AcpRequestTimeoutError
 } from '../transport/acp-errors'
 import type { LeaseInvoker } from './acp-shared-server-lease-rpc'
 import type { AcpSharedServerHost } from './acp-shared-server-types'
@@ -26,7 +27,8 @@ export function extractSessionIdFromResult(result: unknown): string | null {
 export async function closeSharedServerLeaseSession(
   host: AcpSharedServerHost,
   sessionId: string | null,
-  timeoutMs: number
+  timeoutMs: number,
+  onUnanswered?: () => void
 ): Promise<boolean> {
   if (!sessionId || host.exited) {
     return true
@@ -37,7 +39,12 @@ export async function closeSharedServerLeaseSession(
   return host
     .requestRaw('session/close', { sessionId }, timeoutMs)
     .then(() => true)
-    .catch(() => host.exited)
+    .catch((error: unknown) => {
+      if (error instanceof AcpRequestTimeoutError) {
+        onUnanswered?.()
+      }
+      return host.exited
+    })
 }
 
 export function awaitBounded(promise: Promise<void>, timeoutMs: number): Promise<boolean> {
@@ -55,6 +62,8 @@ export class AcpLeaseSessionTracker {
   private readonly unclosed = new Map<string, number>()
   private readonly inFlight = new Map<string, Promise<boolean>>()
   private nextGeneration = 0
+  /** A live server let a `session/close` pass its deadline unanswered, rather than refusing it. */
+  closeUnanswered = false
 
   constructor(
     private readonly onReserve?: (sessionId: string) => boolean,
@@ -100,7 +109,9 @@ export class AcpLeaseSessionTracker {
       return existing
     }
     const generation = this.unclosed.get(sessionId)
-    const run = closeSharedServerLeaseSession(host, sessionId, timeoutMs)
+    const run = closeSharedServerLeaseSession(host, sessionId, timeoutMs, () => {
+      this.closeUnanswered = true
+    })
       .then((closed) => {
         if (host.exited) {
           this.delete(sessionId)

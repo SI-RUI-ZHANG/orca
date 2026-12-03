@@ -229,6 +229,7 @@ export async function closeSharedLease(input: {
   closeTimeoutMs: number
   unresolvedCreates: Set<InFlightSessionCreate>
   sessions: AcpLeaseSessionTracker
+  stopIfSolo: () => Promise<boolean>
   onProven: () => void
 }): Promise<boolean> {
   for (const create of Array.from(input.unresolvedCreates)) {
@@ -246,8 +247,13 @@ export async function closeSharedLease(input: {
   if (input.unresolvedCreates.size > 0 && !input.host.exited) {
     return false
   }
-  const proven = await input.sessions.closeAll(input.host, input.closeTimeoutMs)
-  if (!proven && !input.host.exited) {
+  const proven =
+    (await input.sessions.closeAll(input.host, input.closeTimeoutMs)) ||
+    input.host.exited ||
+    // A server no other chat uses that leaves a session's close unanswered is wedged: only its
+    // exit proves the close, and the next open then spawns a fresh server.
+    (input.sessions.closeUnanswered && (await input.stopIfSolo()) && input.host.exited)
+  if (!proven) {
     return false
   }
   input.onProven()

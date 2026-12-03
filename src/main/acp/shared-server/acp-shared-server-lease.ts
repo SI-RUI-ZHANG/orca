@@ -187,6 +187,7 @@ export class AcpSharedServerLease implements AcpStructuredConnection {
       closeTimeoutMs: this.closeTimeoutMs,
       unresolvedCreates: this.unresolvedCreates,
       sessions: this.sessions,
+      stopIfSolo: () => this.host.stopIfSolo(this),
       onProven: () => {
         this.finishExit(error, true, { code: 0, signal: null, processless: false })
         this.host.releaseLease(this)

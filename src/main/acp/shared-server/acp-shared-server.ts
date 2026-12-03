@@ -131,6 +131,14 @@ export class AcpSharedServer implements AcpSharedServerHost, ProviderAcquisition
     this.markRetired()
   }
 
+  /** Stops a server only `lease` uses: the one proof left for a session its agent will not close. */
+  stopIfSolo(lease: AcpSharedServerLease): Promise<boolean> {
+    if ([...this.leases].some((other) => other !== lease && !other.closed)) {
+      return Promise.resolve(false)
+    }
+    return this.close().catch(() => false)
+  }
+
   retireForOrphan = (): void => this.markRetired()
 
   onLeaseDetached = (): void => {
