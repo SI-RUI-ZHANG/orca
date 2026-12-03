@@ -6,7 +6,11 @@ import { PassThrough } from 'node:stream'
 import { afterEach, expect, it } from 'vitest'
 import type { ProviderProcessExit } from '../../provider-process/managed-provider-process'
 import { ACP_PROTOCOL_VERSION } from '../generated/acp-protocol.generated'
-import { AcpScriptedAgent } from '../process/testing/acp-scripted-agent.test-support'
+import {
+  AcpScriptedAgent,
+  deferred,
+  type FakeFrame
+} from '../process/testing/acp-scripted-agent.test-support'
 import { AcpRequestTimeoutError } from '../transport/acp-errors'
 import { AcpSharedServerPool } from './acp-shared-server-pool'
 import type { AcpSharedServerProcess } from './acp-shared-server-types'
@@ -19,8 +23,8 @@ afterEach(async () => {
 type Server = { agent: AcpScriptedAgent; process: AcpSharedServerProcess; stopped: boolean }
 
 /** A shared server that never answers a reopen, as a wedged agent does; `answersClose: false`
- *  leaves its `session/close` unanswered too. */
-function wedgedReopenServer(answersClose: boolean): Server {
+ *  leaves its `session/close` unanswered too, and a stop exits only once `stopGate` settles. */
+function wedgedReopenServer(answersClose: boolean, stopGate?: Promise<void>): Server {
   const agent = new AcpScriptedAgent()
   let sessions = 0
   agent.on('initialize', (frame) =>
@@ -61,6 +65,7 @@ function wedgedReopenServer(answersClose: boolean): Server {
       onExit: (listener) => (exitStatus ? listener(exitStatus) : listeners.add(listener)),
       close: async () => {
         server.stopped = true
+        await stopGate
         exitStatus ??= { code: 0, signal: null, processless: false }
         agent.close()
         listeners.forEach((listener) => listener(exitStatus!))
@@ -73,7 +78,8 @@ function wedgedReopenServer(answersClose: boolean): Server {
 
 async function withPool(
   answersClose: boolean,
-  run: (pool: AcpSharedServerPool, home: string, spawned: Server[]) => Promise<void>
+  run: (pool: AcpSharedServerPool, home: string, spawned: Server[]) => Promise<void>,
+  stop?: ReturnType<typeof deferred<void>>
 ): Promise<void> {
   const home = await mkdtemp(join(tmpdir(), 'orca-shared-acp-reopen-'))
   dirs.push(home)
@@ -81,7 +87,7 @@ async function withPool(
   const pool = new AcpSharedServerPool({
     sessionCloseTimeoutMs: 50,
     spawnProcess: () => {
-      const server = wedgedReopenServer(answersClose)
+      const server = wedgedReopenServer(answersClose, stop?.promise)
       spawned.push(server)
       return server.process
     }
@@ -89,6 +95,7 @@ async function withPool(
   try {
     await run(pool, home, spawned)
   } finally {
+    stop?.resolve()
     await pool.closeAll()
     spawned.forEach((server) => server.agent.close())
   }
@@ -102,6 +109,11 @@ const openLease = (pool: AcpSharedServerPool, home: string) =>
     launch: { command: 'agy', args: ['acp'], cwd: home, env: { HOME: home } },
     options: {}
   })
+
+const closing = (frame: FakeFrame): unknown =>
+  typeof frame.params === 'object' && frame.params !== null && 'sessionId' in frame.params
+    ? frame.params.sessionId
+    : undefined
 
 /** Reopens a saved session that the server never answers, under a 50ms deadline. */
 async function timedOutReopen(
@@ -167,4 +179,76 @@ it('leaves a wedged server running while a sibling chat still uses it', async ()
     expect(sibling.closed).toBe(false)
     await expect(sibling.listSessions({})).resolves.toEqual({ sessions: [] })
   })
+})
+
+it('keeps a responsive server running when a retried close is refused after an earlier timeout', async () => {
+  await withPool(false, async (pool, home, spawned) => {
+    const sibling = await openLease(pool, home)
+    await sibling.start({ cwd: home, mcpServers: [] })
+    const lease = await openLease(pool, home)
+    await timedOutReopen(lease, home, spawned[0]!)
+    // The first close goes unanswered while the sibling still uses the server.
+    expect(await lease.close()).toBe(false)
+    const { agent } = spawned[0]!
+    agent.on('session/close', (frame) =>
+      closing(frame) === 'saved-session'
+        ? agent.fail(frame, -32000, 'busy')
+        : agent.reply(frame, {})
+    )
+    expect(await sibling.close()).toBe(true)
+    // The retry's refusal supersedes the earlier timeout: the agent answered, so it is not wedged.
+    expect(await lease.close()).toBe(false)
+    expect(spawned[0]!.stopped).toBe(false)
+  })
+})
+
+it("proves a sibling's close that a solo stop cut short once that stop exits", async () => {
+  const stop = deferred<void>()
+  await withPool(
+    false,
+    async (pool, home, spawned) => {
+      const lease = await openLease(pool, home)
+      await timedOutReopen(lease, home, spawned[0]!)
+      const sibling = await openLease(pool, home)
+      await sibling.start({ cwd: home, mcpServers: [] })
+      let siblingClose: Promise<boolean> | undefined
+      // The sibling's close is still pending when the lease's own close misses its deadline.
+      spawned[0]!.agent.on('session/close', (frame) => {
+        if (closing(frame) === 'saved-session') {
+          siblingClose ??= sibling.close()
+        }
+      })
+      const leaseClose = lease.close()
+      await expect.poll(() => spawned[0]!.stopped).toBe(true)
+      let siblingSettled = false
+      void siblingClose!.then(() => (siblingSettled = true))
+      // The drain's rejection settles in microtasks, all of which finish before this next turn.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      // The stop cut the sibling's close short while the server still runs: it waits on that stop.
+      expect(sibling.exited).toBe(false)
+      expect(siblingSettled).toBe(false)
+      stop.resolve()
+      expect(await leaseClose).toBe(true)
+      expect(await siblingClose).toBe(true)
+    },
+    stop
+  )
+})
+
+it('keeps a lease for retry when its transport is cut and no solo stop has proven an exit', async () => {
+  const stop = deferred<void>()
+  await withPool(
+    true,
+    async (pool, home, spawned) => {
+      const lease = await openLease(pool, home)
+      await lease.start({ cwd: home, mcpServers: [] })
+      spawned[0]!.process.child.stderr.emit('error', new Error('transport-cut'))
+      expect(spawned[0]!.process.rootVerdict).toBe('live')
+      expect(await lease.close()).toBe(false)
+      stop.resolve()
+      await expect.poll(() => spawned[0]!.process.rootVerdict).toBe('exited')
+      expect(await lease.close()).toBe(true)
+    },
+    stop
+  )
 })

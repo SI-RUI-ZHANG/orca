@@ -62,8 +62,8 @@ export class AcpLeaseSessionTracker {
   private readonly unclosed = new Map<string, number>()
   private readonly inFlight = new Map<string, Promise<boolean>>()
   private nextGeneration = 0
-  /** A live server let a `session/close` pass its deadline unanswered, rather than refusing it. */
-  closeUnanswered = false
+  /** Sessions whose latest close, for the generation it closed, passed its deadline unanswered. */
+  private readonly unanswered = new Map<string, number>()
 
   constructor(
     private readonly onReserve?: (sessionId: string) => boolean,
@@ -72,6 +72,11 @@ export class AcpLeaseSessionTracker {
 
   get size(): number {
     return this.unclosed.size
+  }
+
+  /** A still-unclosed session's latest close went unanswered, rather than acked or refused. */
+  get closeUnanswered(): boolean {
+    return [...this.unanswered].some(([id, generation]) => this.unclosed.get(id) === generation)
   }
 
   has(sessionId: string): boolean {
@@ -91,6 +96,7 @@ export class AcpLeaseSessionTracker {
   }
 
   delete(sessionId: string): void {
+    this.unanswered.delete(sessionId)
     if (this.unclosed.delete(sessionId)) {
       this.onRelease?.(sessionId)
     }
@@ -101,6 +107,7 @@ export class AcpLeaseSessionTracker {
       this.onRelease?.(id)
     }
     this.unclosed.clear()
+    this.unanswered.clear()
   }
 
   closeOne(host: AcpSharedServerHost, sessionId: string, timeoutMs: number): Promise<boolean> {
@@ -109,10 +116,17 @@ export class AcpLeaseSessionTracker {
       return existing
     }
     const generation = this.unclosed.get(sessionId)
+    let unanswered = false
     const run = closeSharedServerLeaseSession(host, sessionId, timeoutMs, () => {
-      this.closeUnanswered = true
+      unanswered = true
     })
       .then((closed) => {
+        // Each close's own outcome speaks for its session: a reply or refusal supersedes a timeout.
+        if (unanswered && generation !== undefined) {
+          this.unanswered.set(sessionId, generation)
+        } else {
+          this.unanswered.delete(sessionId)
+        }
         if (host.exited) {
           this.delete(sessionId)
           return true

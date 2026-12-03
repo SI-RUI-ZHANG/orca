@@ -55,6 +55,7 @@ export type AcpSharedServerHost = {
   releaseClosingSession(sessionId: string, lease: AcpSharedServerLease): void
   retireIfSolo(lease: AcpSharedServerLease): void
   stopIfSolo(lease: AcpSharedServerLease): Promise<boolean>
+  awaitSoloStop(): Promise<boolean>
   retireForOrphan(): void
   onLeaseDetached(lease: AcpSharedServerLease): void
   releaseLease(lease: AcpSharedServerLease): void

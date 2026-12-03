@@ -51,6 +51,7 @@ export class AcpSharedServer implements AcpSharedServerHost, ProviderAcquisition
   private retiredFlag = false
   private closing = false
   private closeInFlight: Promise<boolean> | null = null
+  private soloStop?: Promise<boolean>
   private error?: Error
   private processError?: Error
   private lost?: Error
@@ -136,8 +137,10 @@ export class AcpSharedServer implements AcpSharedServerHost, ProviderAcquisition
     if ([...this.leases].some((other) => other !== lease && !other.closed)) {
       return Promise.resolve(false)
     }
-    return this.close().catch(() => false)
+    return (this.soloStop = this.close().catch(() => false))
   }
+  /** A sibling whose close that stop cut short shares its proof instead of retrying. */
+  awaitSoloStop = (): Promise<boolean> => this.soloStop ?? Promise.resolve(false)
 
   retireForOrphan = (): void => this.markRetired()
 

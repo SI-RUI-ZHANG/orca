@@ -252,7 +252,9 @@ export async function closeSharedLease(input: {
     input.host.exited ||
     // A server no other chat uses that leaves a session's close unanswered is wedged: only its
     // exit proves the close, and the next open then spawns a fresh server.
-    (input.sessions.closeUnanswered && (await input.stopIfSolo()) && input.host.exited)
+    (input.sessions.closeUnanswered && (await input.stopIfSolo()) && input.host.exited) ||
+    // A sibling's solo stop, already exiting, cut this lease's close short: its exit proves it.
+    ((await input.host.awaitSoloStop()) && input.host.exited)
   if (!proven) {
     return false
   }
